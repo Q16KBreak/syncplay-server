@@ -30,7 +30,7 @@ incremental==24.11.0
     # via twisted
 packaging==26.3
     # via incremental
-pem==23.1.0
+pem==26.1.0
     # via -r requirements.in
 pycparser==3.12
     # via cffi
