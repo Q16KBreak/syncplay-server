@@ -1,15 +1,13 @@
 version: 2
 
-# 上海时间每天 22:49 检查普通更新，版本发布满 3 天后才创建 PR。
+# 每个工作日检查普通更新，版本发布满 3 天后才创建 PR。
 # 安全更新由 GitHub 单独触发，不受 cooldown 限制。
 updates:
   # Python 依赖：requirements.in -> requirements.txt（pip-compile 产物）
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
-      interval: "cron"
-      cronjob: "49 22 * * *"
-      timezone: "Asia/Shanghai"
+      interval: "daily"
     cooldown:
       default-days: 3
     open-pull-requests-limit: 10
@@ -18,9 +16,7 @@ updates:
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
-      interval: "cron"
-      cronjob: "49 22 * * *"
-      timezone: "Asia/Shanghai"
+      interval: "daily"
     cooldown:
       default-days: 3
     open-pull-requests-limit: 5
@@ -29,9 +25,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "cron"
-      cronjob: "49 22 * * *"
-      timezone: "Asia/Shanghai"
+      interval: "daily"
     cooldown:
       default-days: 3
     open-pull-requests-limit: 5
