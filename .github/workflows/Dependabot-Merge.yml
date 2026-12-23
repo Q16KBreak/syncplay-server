@@ -1,0 +1,52 @@
+name: Merge Dependabot updates
+
+on:
+  workflow_run:
+    workflows: [PR Validation]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/PR-Validation.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      # Never check out PR code or consume artifacts in this privileged workflow.
+      - name: Identify the validated Dependabot PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api --method GET "repos/$GH_REPO/pulls" \
+            -f state=open -f base=master -f head="${GH_REPO%%/*}:$HEAD_BRANCH" \
+            --jq '.[] | select(.user.login == "dependabot[bot]" and .draft == false and .head.repo.full_name == .base.repo.full_name) | [.number, .head.sha] | @tsv')
+          [[ -n "$pr" ]] || exit 0
+          read -r number sha <<< "$pr"
+          [[ "$number" =~ ^[0-9]+$ && "$sha" == "$HEAD_SHA" ]] || exit 0
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      # The existing PAT permits workflow updates and triggers publication via push.
+      - name: Squash the tested revision
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?AUTO_MERGE_TOKEN is required}"
+          gh pr merge "$PR_NUMBER" --squash --match-head-commit "$HEAD_SHA"

@@ -1,8 +1,9 @@
 name: Build & Publish
 
 on:
-  # 04:30 Asia/Shanghai: merge the daily Dependabot batch, then build once.
-  # Ordering is guaranteed inside the run, so cron drift no longer matters.
+  push:
+    branches: [master]
+  # 04:30 Asia/Shanghai: also check for changes in upstream Syncplay.
   schedule:
     - cron: "30 20 * * *"
   workflow_dispatch:
@@ -13,7 +14,7 @@ on:
         default: false
 
 concurrency:
-  # Serialize merges so two runs never race on master.
+  # Serialize publication and resolve the current master after entering the queue.
   group: image-update
   cancel-in-progress: false
   queue: max
@@ -22,121 +23,7 @@ permissions:
   contents: read
 
 jobs:
-  merge:
-    permissions:
-      contents: write
-      pull-requests: write
-      actions: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    outputs:
-      merged_count: ${{ steps.merge.outputs.merged_count }}
-      merge_sha: ${{ steps.merge.outputs.merge_sha }}
-
-    steps:
-      - name: Verify merge token
-        env:
-          MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
-        run: |
-          if [ -z "$MERGE_TOKEN" ]; then
-            echo "::error::AUTO_MERGE_TOKEN is not set; cannot merge pull requests that update workflow files."
-            exit 1
-          fi
-
-      - name: Merge Dependabot pull requests
-        id: merge
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          echo "==> Looking for Dependabot pull requests..."
-
-          merged=0
-          merge_sha=""
-          deadline=$((SECONDS + 900))
-
-          while :; do
-            pending=false
-            prs="$(gh pr list --state open --base master --limit 1000 \
-              --json number,isDraft,author,headRefOid,mergeable \
-              --jq '.[] | select(.isDraft == false and .author.is_bot == true and .author.login == "app/dependabot") | [.number, .headRefOid, .mergeable] | @tsv')"
-
-            while IFS=$'\t' read -r pr head_sha mergeable; do
-              [ -n "$pr" ] || continue
-              echo "==> PR #$pr ($head_sha)"
-
-              if [ "$mergeable" = "CONFLICTING" ]; then
-                echo "    Merge conflict; skipping."
-                continue
-              fi
-
-              # Bind validation to this head and this workflow, not just a check name.
-              validation="$(gh api \
-                "repos/$GH_REPO/actions/workflows/PR-Validation.yml/runs?event=pull_request&head_sha=$head_sha&per_page=100" \
-                --jq ".workflow_runs | map(select(any(.pull_requests[]; .number == $pr))) | max_by(.run_number) | [.status // \"missing\", .conclusion // \"\"] | @tsv")"
-              IFS=$'\t' read -r status conclusion <<< "$validation"
-
-              case "$status:$conclusion" in
-                completed:success) ;;
-                completed:*)
-                  echo "    Validation $conclusion; skipping."
-                  continue
-                  ;;
-                *)
-                  echo "    Validation $status; will recheck after scanning the batch."
-                  pending=true
-                  continue
-                  ;;
-              esac
-
-              if ! GH_TOKEN="$MERGE_TOKEN" gh pr merge "$pr" --squash --match-head-commit "$head_sha"; then
-                current="$(gh pr view "$pr" --json state,headRefOid,mergeable \
-                  --jq '[.state, .headRefOid, .mergeable] | @tsv')"
-                IFS=$'\t' read -r state current_sha mergeable <<< "$current"
-                if [ "$state" != "OPEN" ] || [ "$mergeable" = "CONFLICTING" ]; then
-                  echo "    PR closed or conflicting; skipping."
-                elif [ "$current_sha" != "$head_sha" ]; then
-                  echo "    Head changed; will validate the new head on the next scan."
-                  pending=true
-                else
-                  echo "::error::Merge failed for PR #$pr; refusing to publish after an unexpected error."
-                  exit 1
-                fi
-                continue
-              fi
-
-              sha="$(gh api "repos/$GH_REPO/pulls/$pr" \
-                --jq 'select(.merged == true) | .merge_commit_sha // empty')"
-              if [ -z "$sha" ]; then
-                echo "::error::PR #$pr has not completed merging; refusing to publish an unconfirmed batch."
-                exit 1
-              fi
-
-              merged=$((merged + 1))
-              merge_sha="$sha"
-              echo "    Merge commit: $merge_sha"
-            done <<< "$prs"
-
-            if [ "$pending" = "false" ]; then
-              break
-            fi
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::warning::Batch wait limit reached; pending PRs remain open for a later run."
-              break
-            fi
-            sleep 15
-          done
-
-          echo "    Merged $merged pull request(s)."
-
-          echo "merged_count=$merged" >> "$GITHUB_OUTPUT"
-          echo "merge_sha=$merge_sha" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: merge
-    permissions:
-      contents: read
     runs-on: ubuntu-latest
 
     steps:
@@ -145,35 +32,11 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve target commit
         id: target
-        env:
-          MERGE_SHA: ${{ needs.merge.outputs.merge_sha }}
         run: |
-          echo "==> Resolving target commit..."
-
-          git fetch --no-tags origin master
-
-          if [ -n "$MERGE_SHA" ]; then
-            for _ in 1 2 3 4 5; do
-              if git cat-file -e "${MERGE_SHA}^{commit}" 2>/dev/null; then
-                break
-              fi
-              sleep 3
-              git fetch --no-tags origin master
-            done
-
-            if ! git cat-file -e "${MERGE_SHA}^{commit}" 2>/dev/null; then
-              echo "::error::Merge commit $MERGE_SHA is unavailable; refusing to skip silently."
-              exit 1
-            fi
-
-            git reset --hard --quiet "$MERGE_SHA"
-          else
-            git reset --hard --quiet FETCH_HEAD
-          fi
-
           TARGET_SHA="$(git rev-parse HEAD)"
           BUILD_SHA="$(git rev-parse --short=7 HEAD)"
 
@@ -215,7 +78,7 @@ jobs:
         env:
           IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/syncplay-server
           FORCE: ${{ github.event.inputs.force }}
-          MERGED_COUNT: ${{ needs.merge.outputs.merged_count }}
+          DEPENDABOT_PUSH: ${{ github.event_name == 'push' && github.event.head_commit.author.username == 'dependabot[bot]' }}
           TARGET_SHA: ${{ steps.target.outputs.target_sha }}
           BUILD_SHA: ${{ steps.target.outputs.build_sha }}
           SYNCPLAY_SHA: ${{ steps.inputs.outputs.syncplay_sha }}
@@ -224,7 +87,7 @@ jobs:
 
           # Files that change the image content. Keep this list in sync with the
           # Dockerfile: requirements.in is only the pip-compile manifest.
-          # Any PR merged in this batch also triggers a build, even for CI changes.
+          # Publish Dependabot updates even when only CI dependencies changed.
           BUILD_INPUTS="Dockerfile requirements.txt entrypoint.sh health.py"
 
           build=false
@@ -233,9 +96,9 @@ jobs:
           if [ "${FORCE:-false}" = "true" ]; then
             build=true
             reason="Force build requested."
-          elif [ "${MERGED_COUNT:-0}" -gt 0 ]; then
+          elif [ "$DEPENDABOT_PUSH" = "true" ]; then
             build=true
-            reason="Merged $MERGED_COUNT Dependabot pull request(s)."
+            reason="Dependabot update merged."
           elif ! docker pull "$IMAGE:latest"; then
             build=true
             reason="No existing image found."

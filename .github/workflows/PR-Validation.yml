@@ -8,6 +8,7 @@ on:
       - opened
       - synchronize
       - reopened
+      - ready_for_review
 
 concurrency:
   group: pr-validation-${{ github.event.pull_request.number }}
@@ -24,6 +25,8 @@ jobs:
     steps:
       - name: Checkout pull request
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Get build inputs
         id: inputs

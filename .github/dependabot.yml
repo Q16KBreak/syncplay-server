@@ -1,7 +1,7 @@
 version: 2
 
-# 每 24 小时检查一次；随机选定上海时间 22:49。
-# 使用 cron 确保每天（含周末）执行。
+# 上海时间每天 22:49 检查普通更新，版本发布满 3 天后才创建 PR。
+# 安全更新由 GitHub 单独触发，不受 cooldown 限制。
 updates:
   # Python 依赖：requirements.in -> requirements.txt（pip-compile 产物）
   - package-ecosystem: "pip"
@@ -14,7 +14,7 @@ updates:
       default-days: 3
     open-pull-requests-limit: 10
 
-  # 基础镜像：Dockerfile 中 digest 固定的 python:3.14-alpine
+  # 基础镜像：Dockerfile 中按 digest 固定的 Python 镜像
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
